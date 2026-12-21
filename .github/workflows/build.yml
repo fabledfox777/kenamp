@@ -1,0 +1,63 @@
+name: Build unsigned IPA
+
+# Builds the KenAMP shell on a GitHub macOS runner and uploads an UNSIGNED
+# .ipa as a workflow artifact. SideStore signs it with your own Apple ID
+# during install, so this workflow needs no certificates, no secrets, and
+# no Apple account of any kind.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build KenAMP (unsigned)
+    runs-on: macos-15
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen 2.49.1 (pinned)
+        run: |
+          curl -fsSL -o /tmp/xcodegen.zip \
+            "https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip"
+          unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen
+          sudo cp /tmp/xcodegen/xcodegen/bin/xcodegen /usr/local/bin/xcodegen
+          sudo mkdir -p /usr/local/share
+          sudo cp -R /tmp/xcodegen/xcodegen/share/xcodegen /usr/local/share/xcodegen
+          xcodegen --version
+
+      - name: Generate the Xcode project
+        run: xcodegen generate
+
+      - name: Build the app (signing disabled)
+        run: |
+          xcodebuild \
+            -project KenAMP.xcodeproj \
+            -scheme KenAMP \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package the unsigned IPA
+        run: |
+          mkdir -p build/Payload
+          cp -R "build/DerivedData/Build/Products/Release-iphoneos/KenAMP.app" build/Payload/
+          cd build
+          zip -qry KenAMP-unsigned.ipa Payload
+          ls -lh KenAMP-unsigned.ipa
+
+      - name: Upload the IPA as an artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: KenAMP-unsigned-ipa
+          path: build/KenAMP-unsigned.ipa
+          if-no-files-found: error
