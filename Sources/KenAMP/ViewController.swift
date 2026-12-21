@@ -9,6 +9,7 @@ final class ViewController: UIViewController, WKNavigationDelegate {
     private var webView: WKWebView!
     private var errorView: UIView!
     private var errorLabel: UILabel!
+    private var didRouteOnAppear = false
 
     private var baseURL: URL? {
         guard let text = UserDefaults.standard.string(forKey: SetupViewController.defaultsKey) else {
@@ -22,13 +23,22 @@ final class ViewController: UIViewController, WKNavigationDelegate {
         view.backgroundColor = .black
         buildWebView()
         buildErrorView()
+    }
+
+    override func viewDidAppear(_ animated: Bool ) {
+        super.viewDidAppear(animated)
+        // Route on first appearance only. Presenting the setup screen from
+        // viewDidLoad silently fails because the view is not yet in the
+        // window hierarchy, which left a blank white web view on first run.
+        guard !didRouteOnAppear else { return }
+        didRouteOnAppear = true
         if baseURL == nil {
             showSetup()
         } else {
             loadKenAMP()
         }
     }
-
+    
     // MARK: - Web view
 
     private func buildWebView() {
