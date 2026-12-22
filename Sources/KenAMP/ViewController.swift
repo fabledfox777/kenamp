@@ -4,12 +4,15 @@ import WebKit
 /// The whole app: one full-screen web view showing the KenAMP page, with a
 /// plain retry screen when the page cannot load (PC off, phone off the home
 /// network or Tailscale).
-final class ViewController: UIViewController, WKNavigationDelegate {
+final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate {
 
     private var webView: WKWebView!
     private var errorView: UIView!
     private var errorLabel: UILabel!
+    private var spinner: UIActivityIndicatorView!
     private var didRouteOnAppear = false
+    private var loadingObservation: NSKeyValueObservation?
+    private var terminationTimes: [Date] = []
 
     private var baseURL: URL? {
         guard let text = UserDefaults.standard.string(forKey: SetupViewController.defaultsKey) else {
@@ -23,9 +26,11 @@ final class ViewController: UIViewController, WKNavigationDelegate {
         view.backgroundColor = .black
         buildWebView()
         buildErrorView()
+        buildSpinner()
+        installEscapeGesture()
     }
 
-    override func viewDidAppear(_ animated: Bool ) {
+    override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         // Route on first appearance only. Presenting the setup screen from
         // viewDidLoad silently fails because the view is not yet in the
@@ -38,7 +43,7 @@ final class ViewController: UIViewController, WKNavigationDelegate {
             loadKenAMP()
         }
     }
-    
+
     // MARK: - Web view
 
     private func buildWebView() {
@@ -50,6 +55,12 @@ final class ViewController: UIViewController, WKNavigationDelegate {
 
         webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = self
+        webView.uiDelegate = self
+        // Paint black while loading so a slow load does not look like the
+        // blank white page a broken build would show.
+        webView.backgroundColor = .black
+        webView.isOpaque = false
+        webView.scrollView.backgroundColor = .black
         webView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(webView)
         NSLayoutConstraint.activate([
@@ -58,6 +69,43 @@ final class ViewController: UIViewController, WKNavigationDelegate {
             webView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             webView.trailingAnchor.constraint(equalTo: view.trailingAnchor)
         ])
+        loadingObservation = webView.observe(\.isLoading, options: [.new]) { [weak self] _, change in
+            let loading = change.newValue ?? false
+            DispatchQueue.main.async {
+                if loading {
+                    self?.spinner.startAnimating()
+                } else {
+                    self?.spinner.stopAnimating()
+                }
+            }
+        }
+    }
+
+    private func buildSpinner() {
+        spinner = UIActivityIndicatorView(style: .large)
+        spinner.color = .white
+        spinner.hidesWhenStopped = true
+        spinner.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(spinner)
+        NSLayoutConstraint.activate([
+            spinner.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            spinner.centerYAnchor.constraint(equalTo: view.centerYAnchor)
+        ])
+    }
+
+    /// Escape hatch: a triple-tap anywhere opens the address screen, so a
+    /// wrong-but-working address (another service on the PC answering on a
+    /// mistyped port) can never strand the user with no way back.
+    private func installEscapeGesture() {
+        let tripleTap = UITapGestureRecognizer(target: self, action: #selector(escapeTapped))
+        tripleTap.numberOfTapsRequired = 3
+        tripleTap.cancelsTouchesInView = false
+        view.addGestureRecognizer(tripleTap)
+    }
+
+    @objc private func escapeTapped() {
+        hideError()
+        showSetup()
     }
 
     private func loadKenAMP() {
@@ -146,17 +194,48 @@ final class ViewController: UIViewController, WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        showError("KenAMP did not load. The PC may be off, or the phone may not be on your home network or Tailscale right now.")
+        // A cancelled load is just a newer load replacing this one; it is
+        // not a failure and must not flash the error screen.
+        if (error as NSError).code == NSURLErrorCancelled { return }
+        showError("KenAMP did not load. The PC may be off, or the phone may not be on your home network or Tailscale right now. If it keeps failing, check Settings, Privacy & Security, Local Network, and make sure KenAMP is allowed.")
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        showError("KenAMP stopped loading partway. The PC may be off, or the phone may not be on your home network or Tailscale right now.")
+        if (error as NSError).code == NSURLErrorCancelled { return }
+        showError("KenAMP stopped loading partway. The PC may be off, or the phone may not be on your home network or Tailscale right now. If it keeps failing, check Settings, Privacy & Security, Local Network, and make sure KenAMP is allowed.")
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         // iOS killed the page renderer (common for long-lived player pages).
-        // Reload rather than leaving a dead white screen.
+        // Reload rather than leaving a dead white screen, but stop after
+        // repeated terminations in a short window so a page that reliably
+        // kills its renderer shows an error instead of looping forever.
+        let now = Date()
+        terminationTimes = terminationTimes.filter { now.timeIntervalSince($0) < 30 }
+        if terminationTimes.count >= 2 {
+            terminationTimes.removeAll()
+            showError("KenAMP kept closing. Tap Try Again.")
+            return
+        }
+        terminationTimes.append(now)
         loadKenAMP()
+    }
+
+    /// An HTTP error status on the main page means something answered at
+    /// that address but it was not KenAMP (a mistyped port can reach the PC
+    /// dashboard or Navidrome itself). Treat it as a failed load so the
+    /// error screen, and its Change Address button, appear.
+    func webView(_ webView: WKWebView,
+                 decidePolicyFor navigationResponse: WKNavigationResponse,
+                 decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        if navigationResponse.isForMainFrame,
+           let http = navigationResponse.response as? HTTPURLResponse,
+           http.statusCode >= 400 {
+            decisionHandler(.cancel)
+            showError("That address answered, but not with the KenAMP page (HTTP \(http.statusCode)). Check the address: it should end in :8081.")
+            return
+        }
+        decisionHandler(.allow)
     }
 
     /// Navigation rule, kept deliberately simple:
@@ -180,6 +259,26 @@ final class ViewController: UIViewController, WKNavigationDelegate {
             return
         }
         decisionHandler(.allow)
+    }
+
+    // MARK: - WKUIDelegate
+
+    /// Links that ask for a new window (target="_blank" or window.open)
+    /// arrive here, not in the navigation policy. Without a UI delegate
+    /// WebKit drops them silently and the tap looks dead. Follow the same
+    /// rule as ordinary links: KenAMP's own pages load in this web view,
+    /// anything else opens in Safari.
+    func webView(_ webView: WKWebView,
+                 createWebViewWith configuration: WKWebViewConfiguration,
+                 for navigationAction: WKNavigationAction,
+                 windowFeatures: WKWindowFeatures) -> WKWebView? {
+        guard let url = navigationAction.request.url else { return nil }
+        if let baseURL, Self.sameOrigin(url, baseURL) {
+            webView.load(navigationAction.request)
+        } else {
+            UIApplication.shared.open(url)
+        }
+        return nil
     }
 
     private static func sameOrigin(_ a: URL, _ b: URL) -> Bool {
