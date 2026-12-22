@@ -13,6 +13,7 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
     private var didRouteOnAppear = false
     private var loadingObservation: NSKeyValueObservation?
     private var terminationTimes: [Date] = []
+    private let nowPlayingBridge = NowPlayingBridge()
 
     private var baseURL: URL? {
         guard let text = UserDefaults.standard.string(forKey: SetupViewController.defaultsKey) else {
@@ -25,6 +26,7 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
         super.viewDidLoad()
         view.backgroundColor = .black
         buildWebView()
+        nowPlayingBridge.installRemoteCommands()
         buildErrorView()
         buildSpinner()
         installEscapeGesture()
@@ -52,8 +54,12 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
         // without an extra tap inside the web view.
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
+        // The page posts now-playing state to this handler; the bridge
+        // writes it into the system Now Playing center natively.
+        nowPlayingBridge.attach(to: config)
 
         webView = WKWebView(frame: .zero, configuration: config)
+        nowPlayingBridge.webView = webView
         webView.navigationDelegate = self
         webView.uiDelegate = self
         // Paint black while loading so a slow load does not look like the
