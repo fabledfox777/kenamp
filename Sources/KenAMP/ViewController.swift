@@ -4,7 +4,7 @@ import WebKit
 /// The whole app: one full-screen web view showing the KenAMP page, with a
 /// plain retry screen when the page cannot load (PC off, phone off the home
 /// network or Tailscale).
-final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate {
+final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, UIGestureRecognizerDelegate {
 
     private var webView: WKWebView!
     private var errorView: UIView!
@@ -100,7 +100,13 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
         let tripleTap = UITapGestureRecognizer(target: self, action: #selector(escapeTapped))
         tripleTap.numberOfTapsRequired = 3
         tripleTap.cancelsTouchesInView = false
+        // The web view's own tap recognizers must not starve this one.
+        tripleTap.delegate = self
         view.addGestureRecognizer(tripleTap)
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        return true
     }
 
     @objc private func escapeTapped() {
