@@ -16,7 +16,7 @@ permissions:
 jobs:
   build:
     name: Build KenAMP (unsigned)
-    runs-on: macos-15
+    runs-on: macos-14
     steps:
       - name: Check out the code
         uses: actions/checkout@v4
